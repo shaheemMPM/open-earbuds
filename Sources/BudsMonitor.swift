@@ -300,6 +300,12 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
             right = Slot(level: 55, seen: time, live: true)
             charger = Slot(level: 20, seen: time.addingTimeInterval(-3 * 3600))
             lastRead = time.addingTimeInterval(-120)
+        case "case-stale":
+            connected = true
+            left = Slot(level: 80, seen: time, live: true)
+            right = Slot(level: 70, seen: time, live: true)
+            charger = Slot(level: 50, seen: time.addingTimeInterval(-8 * 60))
+            lastRead = time
         case "disconnected":
             connected = false
             left = Slot(level: 70, seen: time.addingTimeInterval(-2 * 3600))
