@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Realme Buds</string>
+	<string>Open Earbuds</string>
 	<key>CFBundleDisplayName</key>
-	<string>Realme Buds</string>
+	<string>Open Earbuds</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.shaheemmpm.RealmeBuds</string>
+	<string>com.shaheemmpm.OpenEarbuds</string>
 	<key>CFBundleExecutable</key>
-	<string>RealmeBuds</string>
+	<string>OpenEarbuds</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
@@ -23,6 +23,6 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Realme Buds reads the battery levels your earbuds broadcast over Bluetooth.</string>
+	<string>Open Earbuds reads the battery levels your earbuds broadcast over Bluetooth.</string>
 </dict>
 </plist>
