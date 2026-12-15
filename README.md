@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" alt="Realme Buds icon">
+  <img src="docs/icon.png" width="128" alt="Open Earbuds icon">
 </p>
 
-<h1 align="center">Realme Buds</h1>
+<h1 align="center">Open Earbuds</h1>
 
 <p align="center">
-  A small macOS menubar app that shows the battery of your realme earbuds.<br>
-  Left bud, right bud and the case, the same numbers your phone shows.
+  A small macOS menubar app that shows the battery of your wireless earbuds.<br>
+  Left bud, right bud and the case, the same numbers an Android phone shows.
 </p>
 
 <p align="center">
@@ -14,22 +14,35 @@
   <img src="docs/menu-one-bud.png" width="332" alt="The menu with one bud in the case">
 </p>
 
-macOS only shows one battery number for realme earbuds, and only in a few places. This app reads the separate left, right and case levels and keeps the lowest bud in the menubar.
+macOS shows separate left, right and case levels for AirPods and Beats only. For other earbuds you get one number at best. This app reads the separate levels from earbuds that support Google Fast Pair and keeps the lowest bud in the menubar.
 
 ## What it shows
 
 - The menubar has an earbuds icon and one percentage. That is the lower of the two buds, since that is the one that runs out first.
 - Clicking it opens a breakdown of left, right and case, each with a level bar.
 - A bud that is shut in the case stops reporting. It stays in the menu greyed out, with its last known level and how old that is. The same bud is faded in the menubar icon.
-- When the earbuds are not connected the icon dims and the percentage goes away. The menu still shows the last known levels.
+- When no earbuds are connected the icon dims and the percentage goes away. The menu still shows the last known levels.
+
+## Which earbuds work
+
+Earbuds that support Google Fast Pair and broadcast their battery through it. Many Android-oriented earbuds do, but the battery part of Fast Pair is optional, so the only way to know is to try.
+
+| Earbuds | Status |
+|---|---|
+| realme Buds Air8 | Works |
+| Other Fast Pair earbuds | Should work, not tried yet |
+| AirPods and Beats | Not needed, macOS already shows these |
+| Earbuds with their own protocol and no Fast Pair | Will not work |
+
+If you try a pair, open an issue and say how it went, working or not. That is how this table grows.
 
 ## Install
 
 You need a Mac on macOS 13 or later and the Xcode command line tools (`xcode-select --install`). There is no prebuilt download yet, so you build it yourself.
 
 ```bash
-git clone https://github.com/shaheemMPM/realme-buds.git
-cd realme-buds
+git clone https://github.com/shaheemMPM/open-earbuds.git
+cd open-earbuds
 ./build.sh --install
 ```
 
@@ -41,28 +54,38 @@ To start it with the Mac, open the menu and tick Launch at Login.
 
 ## How it works
 
-realme earbuds support Google Fast Pair. As part of that they broadcast a small Bluetooth LE advert a few times a second, and the last three bytes of it are the left, right and case battery. Android phones read the same advert for their Bluetooth details page.
+Fast Pair earbuds broadcast a small Bluetooth LE advert a few times a second, and it can carry the left, right and case battery. Android phones read the same advert for their Bluetooth details page.
 
-The app listens for that advert and decodes it. It does not open a connection to the earbuds and does not need the realme Link app.
+The app listens for that advert and decodes it. It does not open a connection to the earbuds and does not need the maker's phone app.
 
-Each byte holds the percentage in its low 7 bits. The top bit means charging, and `0x7F` means that slot has nothing to report.
+Each battery byte holds the percentage in its low 7 bits. The top bit means charging, and `0x7F` means that slot has nothing to report.
+
+### Finding your earbuds among others
+
+The advert comes from a random address, so it can't be tied to a paired device directly. The app does this instead:
+
+1. It only scans while a Bluetooth audio device is connected to the Mac.
+2. If the advert carries a name, it must match the name of a connected device. Adverts often carry a short form such as the brand alone, so "realme" matches "realme Buds Air8".
+3. If the advert has no name, the app takes the strongest one nearby.
+
+Step 3 is a guess. If your earbuds send nameless adverts and someone next to you has Fast Pair earbuds too, the app can show their levels for a while.
 
 ## How often it checks
 
 It is built to stay out of the way.
 
-- It only scans while the earbuds are connected to this Mac.
+- It only scans while earbuds are connected to this Mac.
 - In the background it reads once every 5 minutes. Each read is a short scan that stops about a second after the first advert, or after 8 seconds if nothing shows up.
-- It also reads when the earbuds connect and when the Mac wakes.
+- It also reads when earbuds connect and when the Mac wakes.
 - While the menu is open it keeps reading, so docking a bud or opening the case shows up within a few seconds.
 
 ## Things to know
 
-- The case only reports its level while the lid is open with at least one bud inside. The realme Link app has the same limit. Until then the menu shows the last known value.
-- Levels come in coarse steps, so do not expect them to move 1% at a time.
-- The app looks for a connected Bluetooth device with "realme" in its name. If your earbuds are named something else, change `nameMatch` in `Sources/BudsMonitor.swift`.
-- If another pair of realme earbuds is broadcasting nearby, the app can pick up their advert instead of yours.
-- Tested with the realme Buds Air8 on an Apple silicon Mac. Other realme models that support Fast Pair should work but have not been tried. If you try one, open an issue and say how it went.
+- On the earbuds tested so far, the case only reports its level while the lid is open with at least one bud inside. Until then the menu shows the last known value.
+- Levels can come in coarse steps, so do not expect them to move 1% at a time.
+- With more than one Bluetooth audio device connected, the app shows the one that last gave a reading.
+- Headphones and speakers that report a single battery value are not handled yet.
+- Only tested on an Apple silicon Mac.
 - The app is signed locally when you build it, not notarized.
 
 ## Development
@@ -71,7 +94,7 @@ Everything is plain Swift with no dependencies.
 
 | Path | What it is |
 |---|---|
-| `Sources/BudsMonitor.swift` | Connection tracking, scanning and decoding the advert |
+| `Sources/BudsMonitor.swift` | Connection tracking, scanning, matching and decoding the advert |
 | `Sources/StatusController.swift` | The menubar item and its menu |
 | `Sources/MenuView.swift` | The SwiftUI breakdown inside the menu |
 | `Sources/Glyphs.swift` | The earbud and case shapes |
@@ -81,18 +104,18 @@ Everything is plain Swift with no dependencies.
 The app logs each reading to the system log. To watch it:
 
 ```bash
-/usr/bin/log stream --predicate 'subsystem == "com.shaheemmpm.RealmeBuds"'
+/usr/bin/log stream --predicate 'subsystem == "com.shaheemmpm.OpenEarbuds"'
 ```
 
 To render the menu as an image without running the app, which is how the images above were made:
 
 ```bash
-"build/Realme Buds.app/Contents/MacOS/RealmeBuds" --snapshot menu.png case-stale --dark
+"build/Open Earbuds.app/Contents/MacOS/OpenEarbuds" --snapshot menu.png case-stale --dark
 ```
 
 ## Not affiliated
 
-This is a personal project. It is not made by or connected to realme.
+This is a personal project. It is not made by or connected to Google or any earbuds maker.
 
 ## License
 
