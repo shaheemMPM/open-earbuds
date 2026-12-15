@@ -72,6 +72,9 @@ struct MenuView: View {
         }
         if !monitor.connected { return "Showing the last known levels. Connect the earbuds to update." }
         if monitor.scanning, !monitor.live { return "Reading…" }
+        if [monitor.left, monitor.right, monitor.charger].allSatisfy({ $0.level == nil }) {
+            return "No battery reading yet. This works with earbuds that broadcast their battery over Google Fast Pair."
+        }
         var parts: [String] = []
         if let lastRead = monitor.lastRead { parts.append("Updated \(Self.age(lastRead, now: monitor.now))") }
         parts.append(monitor.live

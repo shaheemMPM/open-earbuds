@@ -14,9 +14,9 @@ struct Slot: Equatable {
     var live = false
 }
 
-/// Reads left, right and case battery from the Fast Pair advert the earbuds
-/// broadcast over Bluetooth LE. It only scans while the earbuds are connected
-/// to this Mac, in short bursts that stop at the first reading.
+/// Reads left, right and case battery from the Fast Pair advert that earbuds
+/// broadcast over Bluetooth LE. It only scans while a Bluetooth audio device is
+/// connected to this Mac, in short bursts that stop soon after the first reading.
 final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     static let refreshInterval: TimeInterval = 5 * 60
     static let scanWindow: TimeInterval = 8
@@ -25,13 +25,16 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     /// How long a timed read keeps listening after the first advert, so a stale one is replaced.
     static let settleTime: TimeInterval = 1
     private static let fastPair = CBUUID(string: "FE2C")
-    private static let nameMatch = "realme"
+    /// After an advert matched by name, nameless adverts are ignored for this long.
+    private static let namedMatchHold: TimeInterval = 30
+    /// A nameless advert weaker than this is too far away to be the user's earbuds.
+    private static let minimumFallbackSignal = -75
 
     @Published private(set) var left = Slot()
     @Published private(set) var right = Slot()
     @Published private(set) var charger = Slot()
     @Published private(set) var connected = false
-    @Published private(set) var deviceName = "realme Buds"
+    @Published private(set) var deviceName = "Earbuds"
     @Published private(set) var scanning = false
     @Published private(set) var bluetoothDenied = false
     @Published private(set) var lastRead: Date?
@@ -44,9 +47,15 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     private var refreshTimer: Timer?
     private var liveTimer: Timer?
     private var settleTimer: Timer?
-    private let log = Logger(subsystem: "com.shaheemmpm.RealmeBuds", category: "monitor")
+    private let log = Logger(subsystem: "com.shaheemmpm.OpenEarbuds", category: "monitor")
     /// True while the menu is open and readings are taken every few seconds.
     @Published private(set) var live = false
+    /// Connected Bluetooth audio devices, and the one whose levels are shown.
+    private var candidates: [IOBluetoothDevice] = []
+    private var device: IOBluetoothDevice?
+    private var lastNamedMatch: Date?
+    /// The nameless advert currently trusted, when no advert matches by name.
+    private var fallback: (id: UUID, signal: Int, seen: Date)?
     private var connectNote: IOBluetoothUserNotification?
     private var disconnectNote: IOBluetoothUserNotification?
 
@@ -128,23 +137,37 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
 
     private func checkConnection() {
         let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
-        let match = paired.first { $0.isConnected() && Self.matches($0.name) }
-        if let match {
-            if !connected { setConnected(match) }
+        candidates = paired.filter {
+            $0.isConnected() && Int($0.deviceClassMajor) == kBluetoothDeviceClassMajorAudio
+        }
+        if let device, candidates.contains(where: { $0.addressString == device.addressString }) { return }
+        // Prefer the device that gave a reading last time.
+        let saved = UserDefaults.standard.string(forKey: "deviceAddress")
+        if let next = candidates.first(where: { $0.addressString == saved }) ?? candidates.first {
+            track(next)
         } else if connected {
             setDisconnected()
         }
     }
 
-    private static func matches(_ name: String?) -> Bool {
-        (name ?? "").lowercased().contains(nameMatch)
-    }
-
-    private func setConnected(_ device: IOBluetoothDevice) {
+    private func track(_ next: IOBluetoothDevice) {
+        let address = next.addressString
+        let saved = UserDefaults.standard.string(forKey: "deviceAddress")
+        let switched = device != nil && device?.addressString != address
+        if switched || (saved != nil && saved != address) {
+            // The stored levels belong to another device.
+            left = Slot()
+            right = Slot()
+            charger = Slot()
+            lastRead = nil
+        }
+        device = next
         connected = true
-        deviceName = device.name ?? deviceName
+        deviceName = next.name ?? "Earbuds"
+        fallback = nil
+        lastNamedMatch = nil
         disconnectNote?.unregister()
-        disconnectNote = device.register(
+        disconnectNote = next.register(
             forDisconnectNotification: self, selector: #selector(deviceDisconnected(_:device:)))
         // The battery advert takes a moment to appear after connecting.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.refresh() }
@@ -152,6 +175,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
 
     private func setDisconnected() {
         connected = false
+        device = nil
         disconnectNote?.unregister()
         disconnectNote = nil
         stopScan()
@@ -164,12 +188,21 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     }
 
     @objc private func deviceConnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        guard Self.matches(device.name), !connected else { return }
-        setConnected(device)
+        // The name and device class can lag behind the connect notification.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.checkConnection() }
     }
 
     @objc private func deviceDisconnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
         setDisconnected()
+        checkConnection()
+    }
+
+    /// An advert usually carries a short form of the device name, such as the brand alone.
+    static func nameMatches(advert: String, device: String) -> Bool {
+        let advert = advert.lowercased().trimmingCharacters(in: .whitespaces)
+        let device = device.lowercased()
+        guard advert.count >= 3, !device.isEmpty else { return false }
+        return device.contains(advert) || advert.contains(device)
     }
 
     // MARK: Scanning
@@ -201,8 +234,24 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
               let services = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
               let payload = services[Self.fastPair]
         else { return }
+        guard let bytes = Self.batteryBytes(in: payload) else { return }
         let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name
-        guard Self.matches(name), let bytes = Self.batteryBytes(in: payload) else { return }
+        let time = Date()
+        if let name, !name.isEmpty {
+            // A named advert must belong to one of the connected devices.
+            guard let match = candidates.first(where: { Self.nameMatches(advert: name, device: $0.name ?? "") })
+            else { return }
+            lastNamedMatch = time
+            if match.addressString != device?.addressString { track(match) }
+        } else {
+            // Nameless adverts can't be tied to a device, so trust the strongest one nearby.
+            if let lastNamedMatch, time.timeIntervalSince(lastNamedMatch) < Self.namedMatchHold { return }
+            let signal = rssi.intValue
+            guard signal < 0, signal >= Self.minimumFallbackSignal else { return }
+            if let fallback, fallback.id != peripheral.identifier,
+               time.timeIntervalSince(fallback.seen) < 5, signal <= fallback.signal + 8 { return }
+            fallback = (peripheral.identifier, signal, time)
+        }
         apply(bytes)
         guard !live, settleTimer == nil else { return }
         let settle = Timer(timeInterval: Self.settleTime, repeats: false) { [weak self] _ in self?.stopScan() }
@@ -274,6 +323,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
             defaults.set(slot.seen, forKey: "\(key).seen")
         }
         defaults.set(deviceName, forKey: "deviceName")
+        defaults.set(device?.addressString, forKey: "deviceAddress")
     }
 
     private func load() {
