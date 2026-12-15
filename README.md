@@ -35,7 +35,7 @@ Earbuds that support Google Fast Pair and broadcast their battery through it. Ma
 | AirPods and Beats | Not needed, macOS already shows these |
 | Earbuds with their own protocol and no Fast Pair | Will not work |
 
-If you try a pair, open an issue and say how it went, working or not. That is how this table grows.
+If you try a pair, open an issue and say how it went, working or not. That is how this table grows. [CONTRIBUTING.md](CONTRIBUTING.md) says what to include.
 
 ## Noise control
 
@@ -135,6 +135,10 @@ To render the menu as an image without running the app, which is how the images 
 ```bash
 "build/Open Earbuds.app/Contents/MacOS/OpenEarbuds" --snapshot menu.png case-stale --dark
 ```
+
+## Contributing
+
+I only have one pair of earbuds to test with, so reports from other models help a lot. [CONTRIBUTING.md](CONTRIBUTING.md) lists what needs testing and how to send what you find.
 
 ## Not affiliated
 
