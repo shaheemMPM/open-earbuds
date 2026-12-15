@@ -28,7 +28,7 @@ func drawIcon(_ context: CGContext, _ size: CGFloat) {
     context.saveGState()
     context.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: CGColor(gray: 0, alpha: 0.28))
     context.addPath(shape)
-    context.setFillColor(color(0xFFC915))
+    context.setFillColor(color(0x24262B))
     context.fillPath()
     context.restoreGState()
 
@@ -36,16 +36,26 @@ func drawIcon(_ context: CGContext, _ size: CGFloat) {
     context.addPath(shape)
     context.clip()
     let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                              colors: [color(0xFFDD3C), color(0xFFB400)] as CFArray, locations: [0, 1])!
+                              colors: [color(0x3A3D45), color(0x17181C)] as CFArray, locations: [0, 1])!
     context.drawLinearGradient(gradient, start: CGPoint(x: 512, y: tile.maxY), end: CGPoint(x: 512, y: tile.minY), options: [])
     context.restoreGState()
 
     context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -8), blur: 18, color: CGColor(red: 0.45, green: 0.28, blue: 0, alpha: 0.35))
+    context.setShadow(offset: CGSize(width: 0, height: -8), blur: 18, color: CGColor(gray: 0, alpha: 0.4))
     context.beginTransparencyLayer(auxiliaryInfo: nil)
-    Glyph.drawPair(in: CGRect(x: 262, y: 282, width: 500, height: 460), context: context, color: color(0x1C1C1E))
+    Glyph.drawPair(in: CGRect(x: 262, y: 356, width: 500, height: 400), context: context, color: color(0xF5F5F7))
     context.endTransparencyLayer()
     context.restoreGState()
+
+    // A level bar under the buds.
+    let track = CGRect(x: 342, y: 248, width: 340, height: 40)
+    context.addPath(CGPath(roundedRect: track, cornerWidth: 20, cornerHeight: 20, transform: nil))
+    context.setFillColor(CGColor(gray: 1, alpha: 0.16))
+    context.fillPath()
+    let level = CGRect(x: track.minX, y: track.minY, width: track.width * 0.7, height: track.height)
+    context.addPath(CGPath(roundedRect: level, cornerWidth: 20, cornerHeight: 20, transform: nil))
+    context.setFillColor(color(0x34C759))
+    context.fillPath()
 }
 
 let arguments = CommandLine.arguments
