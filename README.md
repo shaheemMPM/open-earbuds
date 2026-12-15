@@ -22,6 +22,7 @@ macOS shows separate left, right and case levels for AirPods and Beats only. For
 - Clicking it opens a breakdown of left, right and case, each with a level bar.
 - A bud that is shut in the case stops reporting. It stays in the menu greyed out, with its last known level and how old that is. The same bud is faded in the menubar icon.
 - When no earbuds are connected the icon dims and the percentage goes away. The menu still shows the last known levels.
+- For some earbuds there is also a noise control switch. See below.
 
 ## Which earbuds work
 
@@ -35,6 +36,25 @@ Earbuds that support Google Fast Pair and broadcast their battery through it. Ma
 | Earbuds with their own protocol and no Fast Pair | Will not work |
 
 If you try a pair, open an issue and say how it went, working or not. That is how this table grows.
+
+## Noise control
+
+For earbuds the app knows how to talk to, the menu gets a switch for noise cancellation, transparency and off. It follows the earbuds, so changing the mode with a long press on a bud moves the switch too.
+
+This is not part of Fast Pair. Every maker has its own way of doing it, so it only works for the models below, which use the control protocol shared by realme, OPPO and OnePlus earbuds.
+
+| Earbuds | Status |
+|---|---|
+| realme Buds Air8 | Works |
+| realme Buds Air 7, Air 7 Pro, Wireless 3, Wireless 5 ANC | Should work, not tried yet |
+| OnePlus Buds 4 | Should work, not tried yet |
+| OPPO Enco Air3 Pro | Should work, not tried yet |
+
+Other earbuds just don't get the switch. Battery works the same as before.
+
+Noise cancellation is switched on at its automatic strength. Picking a fixed strength is not there yet.
+
+The protocol details and the per-model values come from the [BudsLink](https://github.com/maniacx/BudsLink) project, which did the work of figuring them out. The code here is written separately in Swift.
 
 ## Install
 
@@ -56,7 +76,7 @@ To start it with the Mac, open the menu and tick Launch at Login.
 
 Fast Pair earbuds broadcast a small Bluetooth LE advert a few times a second, and it can carry the left, right and case battery. Android phones read the same advert for their Bluetooth details page.
 
-The app listens for that advert and decodes it. It does not open a connection to the earbuds and does not need the maker's phone app.
+The app listens for that advert and decodes it. For battery it does not open a connection to the earbuds, and it does not need the maker's phone app.
 
 Each battery byte holds the percentage in its low 7 bits. The top bit means charging, and `0x7F` means that slot has nothing to report.
 
@@ -69,6 +89,8 @@ The advert comes from a random address, so it can't be tied to a paired device d
 3. If the advert has no name, the app takes the strongest one nearby.
 
 Step 3 is a guess. If your earbuds send nameless adverts and someone next to you has Fast Pair earbuds too, the app can show their levels for a while.
+
+Noise control is the one thing that does open a connection. While the menu is open, the app opens the earbuds' own control channel over Bluetooth classic, asks for the model and the current mode, and sends a change when you pick one. It closes the channel a couple of seconds after the menu closes.
 
 ## How often it checks
 
@@ -95,6 +117,7 @@ Everything is plain Swift with no dependencies.
 | Path | What it is |
 |---|---|
 | `Sources/BudsMonitor.swift` | Connection tracking, scanning, matching and decoding the advert |
+| `Sources/NoiseControl.swift` | The noise control channel and the list of supported models |
 | `Sources/StatusController.swift` | The menubar item and its menu |
 | `Sources/MenuView.swift` | The SwiftUI breakdown inside the menu |
 | `Sources/Glyphs.swift` | The earbud and case shapes |
