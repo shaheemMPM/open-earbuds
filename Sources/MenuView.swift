@@ -12,6 +12,12 @@ struct CaseShape: Shape {
 /// The breakdown shown at the top of the menu.
 struct MenuView: View {
     @ObservedObject var monitor: BudsMonitor
+    @ObservedObject var noise: NoiseController
+
+    init(monitor: BudsMonitor) {
+        self.monitor = monitor
+        noise = monitor.noise
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -27,6 +33,11 @@ struct MenuView: View {
                     CaseShape().fill(style: FillStyle(eoFill: true))
                         .aspectRatio(Glyph.caseAspect, contentMode: .fit)
                         .padding(.vertical, 3)
+                }
+            }
+            if let model = noise.model {
+                NoiseSwitch(modes: model.modes, current: noise.current, enabled: monitor.connected) {
+                    noise.select($0)
                 }
             }
             Text(footer)
@@ -150,5 +161,47 @@ private struct LevelBar: View {
         if level < 20 { return .red }
         if level < 40 { return .orange }
         return .green
+    }
+}
+
+/// One segment per noise control mode the earbuds have.
+private struct NoiseSwitch: View {
+    let modes: [NoiseMode]
+    let current: String?
+    let enabled: Bool
+    let select: (NoiseMode) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(modes) { mode in
+                let selected = mode.id == current
+                Button {
+                    select(mode)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: Self.symbol(for: mode)).font(.system(size: 14))
+                        Text(mode.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(selected ? Color.accentColor : Color.clear))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mode.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
+    }
+
+    private static func symbol(for mode: NoiseMode) -> String {
+        mode.symbols.first { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil } ?? "circle"
     }
 }

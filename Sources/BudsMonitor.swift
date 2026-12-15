@@ -41,6 +41,9 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     /// Bumped when the menu opens so relative times redraw.
     @Published var now = Date()
 
+    /// Noise control for the earbuds being shown, when they support it.
+    let noise = NoiseController()
+
     private var central: CBCentralManager?
     private var wantsScan = false
     private var scanTimeout: Timer?
@@ -109,6 +112,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         checkConnection()
         stopScan()
         refresh()
+        noise.open()
         liveTimer?.invalidate()
         let timer = Timer(timeInterval: Self.liveInterval, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -126,6 +130,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         liveTimer = nil
         live = false
         stopScan()
+        noise.closeSoon()
     }
 
     // MARK: Connection
@@ -162,6 +167,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
             lastRead = nil
         }
         device = next
+        noise.attach(next)
         connected = true
         deviceName = next.name ?? "Earbuds"
         fallback = nil
@@ -176,6 +182,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     private func setDisconnected() {
         connected = false
         device = nil
+        noise.detach()
         disconnectNote?.unregister()
         disconnectNote = nil
         stopScan()
@@ -343,6 +350,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         let time = Date()
         deviceName = "realme Buds Air8"
         now = time
+        noise.loadSample(mode: sample == "disconnected" ? nil : sample == "one-bud" ? "transparency" : "cancellation")
         switch sample {
         case "one-bud":
             connected = true

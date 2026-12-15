@@ -10,6 +10,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     private let hosting: NSHostingView<MenuView>
     private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
     private var subscription: AnyCancellable?
+    private var noiseSubscription: AnyCancellable?
 
     init(monitor: BudsMonitor) {
         self.monitor = monitor
@@ -34,6 +35,10 @@ final class StatusController: NSObject, NSMenuDelegate {
         statusItem.button?.imagePosition = .imageLeading
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         subscription = monitor.objectWillChange.sink { [weak self] in
+            DispatchQueue.main.async { self?.update() }
+        }
+        // The menu grows when the noise control switch appears.
+        noiseSubscription = monitor.noise.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.update() }
         }
         update()

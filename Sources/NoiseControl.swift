@@ -1,0 +1,337 @@
+import Combine
+import Foundation
+import IOBluetooth
+import os
+
+/// One noise control setting of a model, such as transparency.
+struct NoiseMode: Equatable, Identifiable {
+    let id: String
+    let title: String
+    /// SF Symbol names, first one available is used.
+    let symbols: [String]
+    /// Bytes sent to select this mode.
+    let set: [UInt8]
+    /// Byte patterns the earbuds report while in this mode. Noise cancellation
+    /// lists one per strength level.
+    let events: [[UInt8]]
+}
+
+/// An earbuds model that speaks the OPPO family control protocol.
+struct NoiseModel: Equatable {
+    let productID: String
+    let name: String
+    let modes: [NoiseMode]
+
+    /// The protocol details and the values below were worked out by the BudsLink
+    /// project (github.com/maniacx/BudsLink). Only the realme Buds Air8 has been
+    /// tested with this app.
+    static let known: [NoiseModel] = [
+        realme("064812", "realme Buds Air 7"),
+        realme("064C12", "realme Buds Air 7 Pro"),
+        realme("066812", "realme Buds Air 8"),
+        realme("051412", "realme Buds Wireless 5 ANC"),
+        NoiseModel(productID: "200005", name: "realme Buds Wireless 3", modes: [
+            cancellation(set: [0x08], events: [[0x08]]),
+            transparency(set: [0x02], events: [[0x02]]),
+            off(set: [0x01], events: [[0x01]]),
+        ]),
+        onePlus("065414", "OnePlus Buds 4", adaptive: true),
+        onePlus("065C10", "OPPO Enco Air3 Pro", adaptive: false),
+    ]
+
+    private static func cancellation(set: [UInt8], events: [[UInt8]]) -> NoiseMode {
+        NoiseMode(id: "cancellation", title: "Cancellation",
+                  symbols: ["person.and.background.dotted", "ear"], set: set, events: events)
+    }
+
+    private static func transparency(set: [UInt8], events: [[UInt8]]) -> NoiseMode {
+        NoiseMode(id: "transparency", title: "Transparency",
+                  symbols: ["person.wave.2", "waveform"], set: set, events: events)
+    }
+
+    private static func off(set: [UInt8], events: [[UInt8]]) -> NoiseMode {
+        NoiseMode(id: "off", title: "Off", symbols: ["circle.slash", "nosign"], set: set, events: events)
+    }
+
+    /// Cancellation levels are auto 0x20, low 0x04, mid 0x10 and high 0x08. Selecting it uses auto.
+    private static func realme(_ productID: String, _ name: String) -> NoiseModel {
+        NoiseModel(productID: productID, name: name, modes: [
+            cancellation(set: [0x20], events: [[0x20], [0x04], [0x10], [0x08]]),
+            transparency(set: [0x02], events: [[0x02]]),
+            off(set: [0x01], events: [[0x01]]),
+        ])
+    }
+
+    private static func onePlus(_ productID: String, _ name: String, adaptive: Bool) -> NoiseModel {
+        var modes = [
+            cancellation(set: [0x80], events: [[0x80, 0x00], [0x40, 0x00], [0x20, 0x00], [0x10, 0x00]]),
+            transparency(set: [0x04], events: [[0x00, 0x01]]),
+            off(set: [0x01], events: [[0x08, 0x00]]),
+        ]
+        if adaptive {
+            modes.insert(NoiseMode(id: "adaptive", title: "Adaptive", symbols: ["sparkles"],
+                                   set: [0x00, 0x08], events: [[0x00, 0x08]]), at: 1)
+        }
+        return NoiseModel(productID: productID, name: name, modes: modes)
+    }
+}
+
+/// Reads and sets the noise control mode over the earbuds' own control channel
+/// (Bluetooth classic RFCOMM). The channel is only held open while the menu is open.
+///
+/// A frame is: 0xAA, length (7 + payload), 0x00, 0x00, command (2 bytes, low first),
+/// sequence, payload length (2 bytes, low first), payload.
+final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelegate {
+    private enum Command {
+        static let handshake: UInt16 = 0x0100
+        static let productID: UInt16 = 0x0103
+        static let mode: UInt16 = 0x010C
+        static let event: UInt16 = 0x0204
+        static let subscribe: UInt16 = 0x0205
+        static let setMode: UInt16 = 0x0404
+        static let reply: UInt16 = 0x8000
+    }
+    private static let modeEvent: UInt8 = 0x03
+    private static let serviceUUID: [UInt8] = [
+        0x00, 0x00, 0x07, 0x9A, 0xD1, 0x02, 0x11, 0xE1, 0x9B, 0x23, 0x00, 0x02, 0x5B, 0x00, 0xA5, 0xA5,
+    ]
+    /// How long the channel stays open after the menu closes, so a last change gets through.
+    private static let closeDelay: TimeInterval = 2
+
+    /// The connected model, when it is one this app can control.
+    @Published private(set) var model: NoiseModel?
+    /// The id of the mode the earbuds are in, when known.
+    @Published private(set) var current: String?
+    /// True once the earbuds have answered and a change can be sent.
+    @Published private(set) var ready = false
+
+    private var device: IOBluetoothDevice?
+    private var channel: IOBluetoothRFCOMMChannel?
+    private var wanted = false
+    private var sequence: UInt8 = 0
+    private var buffer: [UInt8] = []
+    private var queue: [(command: UInt16, payload: [UInt8])] = []
+    private var waiting = false
+    private var replyTimeout: Timer?
+    private var closeTimer: Timer?
+    private var triedQuery = false
+    private let log = Logger(subsystem: "com.shaheemmpm.OpenEarbuds", category: "noise")
+
+    // MARK: Device
+
+    /// Points the controller at the earbuds now being shown.
+    func attach(_ next: IOBluetoothDevice) {
+        guard next.addressString != device?.addressString else { return }
+        detach()
+        device = next
+        triedQuery = false
+        // Show the switch at once for earbuds that answered before.
+        let defaults = UserDefaults.standard
+        if let address = next.addressString, let saved = defaults.string(forKey: "noise.\(address).model") {
+            model = NoiseModel.known.first { $0.productID == saved }
+            current = defaults.string(forKey: "noise.\(address).mode")
+        }
+        if wanted { open() }
+    }
+
+    func detach() {
+        closeChannel()
+        device = nil
+        model = nil
+        current = nil
+    }
+
+    // MARK: Channel
+
+    /// Opens the channel, when the earbuds have one. Called when the menu opens.
+    func open() {
+        wanted = true
+        closeTimer?.invalidate()
+        closeTimer = nil
+        guard channel == nil, let device else { return }
+        let uuid = IOBluetoothSDPUUID(bytes: Self.serviceUUID, length: Self.serviceUUID.count)
+        guard let record = device.getServiceRecord(for: uuid) else {
+            // The service list may not be loaded yet. Ask for it once and try on the next open.
+            if !triedQuery {
+                triedQuery = true
+                device.performSDPQuery(nil)
+            }
+            return
+        }
+        var channelID: BluetoothRFCOMMChannelID = 0
+        guard record.getRFCOMMChannelID(&channelID) == kIOReturnSuccess else { return }
+        var opened: IOBluetoothRFCOMMChannel?
+        let result = device.openRFCOMMChannelAsync(&opened, withChannelID: channelID, delegate: self)
+        guard result == kIOReturnSuccess, let opened else {
+            log.notice("open failed \(result)")
+            return
+        }
+        channel = opened
+    }
+
+    /// Closes the channel shortly after the menu closes.
+    func closeSoon() {
+        wanted = false
+        closeTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.closeDelay, repeats: false) { [weak self] _ in self?.closeChannel() }
+        RunLoop.main.add(timer, forMode: .common)
+        closeTimer = timer
+    }
+
+    private func closeChannel() {
+        closeTimer?.invalidate()
+        closeTimer = nil
+        replyTimeout?.invalidate()
+        replyTimeout = nil
+        channel?.setDelegate(nil)
+        channel?.close()
+        channel = nil
+        ready = false
+        waiting = false
+        queue = []
+        buffer = []
+    }
+
+    func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
+        guard error == kIOReturnSuccess else {
+            log.notice("open completed with \(error)")
+            closeChannel()
+            return
+        }
+        log.notice("channel open")
+        // A change picked before the channel opened goes out after the setup.
+        let pending = queue
+        queue = [
+            (Command.handshake, []),
+            (Command.productID, []),
+            (Command.mode, [0x01, 0x01]),
+        ] + pending + [
+            // Asks for mode changes made on the earbuds. It gets no reply, so it goes last.
+            (Command.subscribe, [0x01, Self.modeEvent]),
+        ]
+        sendNext()
+    }
+
+    func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
+        log.notice("channel closed")
+        channel = nil
+        ready = false
+        waiting = false
+    }
+
+    // MARK: Sending
+
+    /// Switches the earbuds to a mode. The switch moves at once and the earbuds confirm it.
+    func select(_ mode: NoiseMode) {
+        current = mode.id
+        queue.removeAll { $0.command == Command.setMode }
+        queue.append((Command.setMode, [0x01, 0x01] + mode.set))
+        if channel == nil { open() } else { sendNext() }
+    }
+
+    private func sendNext() {
+        guard !waiting, !queue.isEmpty, let channel, channel.isOpen() else { return }
+        let (command, payload) = queue.removeFirst()
+        sequence = sequence >= 250 ? 1 : sequence + 1
+        var frame: [UInt8] = [
+            0xAA, UInt8(7 + payload.count), 0x00, 0x00,
+            UInt8(command & 0xFF), UInt8(command >> 8), sequence,
+            UInt8(payload.count & 0xFF), UInt8(payload.count >> 8),
+        ] + payload
+        let result = channel.writeSync(&frame, length: UInt16(frame.count))
+        log.notice("sent \(String(format: "%04x", command), privacy: .public) result \(result)")
+        waiting = true
+        // Move on if the earbuds don't answer.
+        replyTimeout?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
+            self?.waiting = false
+            self?.sendNext()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        replyTimeout = timer
+    }
+
+    // MARK: Receiving
+
+    func rfcommChannelData(
+        _ rfcommChannel: IOBluetoothRFCOMMChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int
+    ) {
+        buffer += [UInt8](Data(bytes: dataPointer, count: dataLength))
+        while let frame = nextFrame() {
+            handle(command: frame.command, payload: frame.payload)
+        }
+    }
+
+    private func nextFrame() -> (command: UInt16, payload: [UInt8])? {
+        guard let start = buffer.firstIndex(of: 0xAA) else {
+            buffer = []
+            return nil
+        }
+        buffer.removeFirst(start)
+        guard buffer.count >= 9 else { return nil }
+        let length = Int(buffer[1]) + 2
+        guard length >= 9 else {
+            buffer.removeFirst()
+            return nextFrame()
+        }
+        guard buffer.count >= length else { return nil }
+        let frame = Array(buffer[0..<length])
+        buffer.removeFirst(length)
+        let command = UInt16(frame[4]) | UInt16(frame[5]) << 8
+        let payloadLength = min(Int(frame[7]) | Int(frame[8]) << 8, length - 9)
+        return (command, Array(frame[9..<9 + payloadLength]))
+    }
+
+    private func handle(command: UInt16, payload: [UInt8]) {
+        if command & Command.reply != 0 {
+            replyTimeout?.invalidate()
+            replyTimeout = nil
+            waiting = false
+        }
+        switch command {
+        case Command.productID | Command.reply:
+            // Status byte, then the id as three bytes, low first.
+            guard payload.count >= 4, payload[0] == 0 else { break }
+            let productID = String(format: "%02X%02X%02X", payload[3], payload[2], payload[1])
+            model = NoiseModel.known.first { $0.productID == productID }
+            log.notice("product \(productID, privacy: .public) known \(self.model != nil)")
+            save()
+        case Command.mode | Command.reply:
+            // Status, action (1 is the mode), a count, then the mode bytes.
+            guard payload.count >= 4, payload[0] == 0, payload[1] == 0x01 else { break }
+            ready = true
+            apply(Array(payload[3...]))
+        case Command.event:
+            // Event code, action (1 is the mode), a count, then the mode bytes.
+            guard payload.count >= 4, payload[0] == Self.modeEvent, payload[1] == 0x01 else { break }
+            apply(Array(payload[3...]))
+        default:
+            break
+        }
+        sendNext()
+    }
+
+    private func apply(_ bytes: [UInt8]) {
+        guard let model else { return }
+        let match = model.modes.first { $0.events.contains(bytes) }
+        log.notice("mode \(bytes.map { String(format: "%02x", $0) }.joined(separator: " "), privacy: .public)")
+        // A change the user just picked may still be on its way.
+        if queue.contains(where: { $0.command == Command.setMode }) { return }
+        if current != match?.id { current = match?.id }
+        save()
+    }
+
+    private func save() {
+        guard let address = device?.addressString else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(model?.productID, forKey: "noise.\(address).model")
+        defaults.set(current, forKey: "noise.\(address).mode")
+    }
+
+    /// Fills in fixed values, for rendering a preview of the menu.
+    func loadSample(mode: String?) {
+        model = mode == nil ? nil : NoiseModel.known.first { $0.productID == "066812" }
+        current = mode
+        ready = true
+    }
+}
