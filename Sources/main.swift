@@ -42,11 +42,13 @@ if let flag = arguments.firstIndex(of: "--snapshot"), arguments.count > flag + 1
 /// Starts the pieces and decides when the settings window opens by itself.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: StatusController?
+    private var alerts: BatteryAlerts?
     private lazy var settingsWindow = SettingsWindowController(monitor: monitor)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.mainMenu()
         monitor.start()
+        alerts = BatteryAlerts(monitor: monitor)
         status = StatusController(monitor: monitor) { [weak self] in self?.settingsWindow.show() }
 
         // With nothing in the menu bar the window is the only sign the app opened.

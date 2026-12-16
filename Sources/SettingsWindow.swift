@@ -55,6 +55,7 @@ struct SettingsView: View {
     @ObservedObject var settings = AppSettings.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    @State private var notificationsBlocked = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -63,6 +64,7 @@ struct SettingsView: View {
                 .padding(.top, 20)
             Form {
                 menuBar
+                alerts
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
@@ -132,6 +134,49 @@ struct SettingsView: View {
                 : "The item leaves the menu bar when the earbuds disconnect. Open the app again from Spotlight or Launchpad to get back to this window."))
                 .foregroundStyle(loginError == nil ? Color.secondary : Color.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var alerts: some View {
+        Section {
+            Toggle("Notify when a battery is low", isOn: Binding(
+                get: { settings.lowBatteryAlerts },
+                set: { setAlerts($0) }))
+            Picker("Low level", selection: $settings.lowBatteryThreshold) {
+                ForEach(AppSettings.thresholds, id: \.self) { Text("\($0)%").tag($0) }
+            }
+            .disabled(!settings.lowBatteryAlerts)
+        } header: {
+            Text("Alerts")
+        } footer: {
+            if notificationsBlocked {
+                HStack(spacing: 4) {
+                    Text("Notifications are off for Open Earbuds.")
+                    Button("Open Notification Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.link)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text("One notification per bud or case each time it gets low. The case is only read while its lid is open with a bud inside.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func setAlerts(_ on: Bool) {
+        guard on else {
+            settings.lowBatteryAlerts = false
+            notificationsBlocked = false
+            return
+        }
+        // macOS asks once. After a no, only System Settings can turn it back on.
+        BatteryAlerts.requestPermission { granted in
+            settings.lowBatteryAlerts = granted
+            notificationsBlocked = !granted
         }
     }
 
