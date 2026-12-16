@@ -63,23 +63,36 @@ struct SettingsView: View {
         noise = monitor.noise
     }
 
+    /// The window is as tall as its content, up to what fits on the screen. Past that it scrolls.
+    private var maxHeight: CGFloat {
+        if let test = ProcessInfo.processInfo.environment["OPEN_EARBUDS_MAX_HEIGHT"].flatMap(Double.init) {
+            return test
+        }
+        return max(400, (NSScreen.main?.visibleFrame.height ?? 900) - 60)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            status
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-            Form {
-                menuBar
-                alerts
-                noiseControl
+        ScrollView {
+            VStack(spacing: 0) {
+                status
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                Form {
+                    menuBar
+                    alerts
+                    noiseControl
+                }
+                .formStyle(.grouped)
+                .scrollDisabled(true)
+                .fixedSize(horizontal: false, vertical: true)
+                footer
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 16)
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            footer
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
+            .frame(width: Self.width)
         }
         .frame(width: Self.width)
+        .frame(maxHeight: maxHeight)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -177,11 +190,24 @@ struct SettingsView: View {
 
     private var noiseControl: some View {
         Section {
-            LabeledContent("Shortcut to switch mode") {
+            if let model = noise.model, !model.presets.isEmpty {
+                Picker("Sound", selection: Binding(
+                    get: { noise.preset ?? model.presets[0].id },
+                    set: { noise.select(preset: $0) })
+                ) {
+                    ForEach(model.presets) { Text($0.title).tag($0.id) }
+                    if let other = noise.otherPreset {
+                        Divider()
+                        Text("Other preset").tag(other)
+                    }
+                }
+                .disabled(!monitor.connected)
+            }
+            LabeledContent("Shortcut to switch noise mode") {
                 HotkeyRecorder(hotkey: $settings.hotkey)
             }
         } header: {
-            Text("Noise control")
+            Text("Sound and noise control")
         } footer: {
             Text(noiseNote).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -189,13 +215,16 @@ struct SettingsView: View {
 
     private var noiseNote: String {
         if let model = noise.model {
-            return "Works from any app. Each press moves to the next of "
+            let shortcut = "The shortcut works from any app. Each press moves to the next of "
                 + model.modes.map(\.title).joined(separator: ", ") + "."
+            return noise.otherPreset == nil
+                ? shortcut
+                : shortcut + " Other preset is a sound setting these earbuds have that this app has no name for."
         }
         if monitor.connected, let productID = noise.productID {
             return "These earbuds (product \(productID)) aren't in the list this app can control yet. CONTRIBUTING.md in the repository explains how to add a model."
         }
-        return "Works from any app, for the realme, OPPO and OnePlus models this app can control."
+        return "The shortcut works from any app, for the realme, OPPO and OnePlus models this app can control."
     }
 
     private func setAlerts(_ on: Bool) {
