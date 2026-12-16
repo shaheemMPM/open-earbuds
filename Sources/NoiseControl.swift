@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import IOBluetooth
@@ -14,6 +15,18 @@ struct NoiseMode: Equatable, Identifiable {
     /// Byte patterns the earbuds report while in this mode. Noise cancellation
     /// lists one per strength level.
     let events: [[UInt8]]
+
+    /// The first of the symbols this macOS version has.
+    var symbol: String {
+        symbols.first { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil } ?? "circle"
+    }
+}
+
+/// One of the sound presets built into the earbuds, such as a bass boost.
+struct SoundPreset: Equatable, Identifiable {
+    /// The byte the earbuds use for this preset.
+    let id: UInt8
+    let title: String
 }
 
 /// An earbuds model that speaks the OPPO family control protocol.
@@ -21,6 +34,14 @@ struct NoiseModel: Equatable {
     let productID: String
     let name: String
     let modes: [NoiseMode]
+    var presets: [SoundPreset] = []
+
+    private static let realmePresets = [
+        SoundPreset(id: 0x00, title: "Original"),
+        SoundPreset(id: 0x01, title: "Deep Bass"),
+        SoundPreset(id: 0x02, title: "Serenade"),
+        SoundPreset(id: 0x03, title: "Clear Bass"),
+    ]
 
     /// The protocol details and the values below were worked out by the BudsLink
     /// project (github.com/maniacx/BudsLink). Only the realme Buds Air8 has been
@@ -34,7 +55,7 @@ struct NoiseModel: Equatable {
             cancellation(set: [0x08], events: [[0x08]]),
             transparency(set: [0x02], events: [[0x02]]),
             off(set: [0x01], events: [[0x01]]),
-        ]),
+        ], presets: realmePresets),
         onePlus("065414", "OnePlus Buds 4", adaptive: true),
         onePlus("065C10", "OPPO Enco Air3 Pro", adaptive: false),
     ]
@@ -59,7 +80,7 @@ struct NoiseModel: Equatable {
             cancellation(set: [0x20], events: [[0x20], [0x04], [0x10], [0x08]]),
             transparency(set: [0x02], events: [[0x02]]),
             off(set: [0x01], events: [[0x01]]),
-        ])
+        ], presets: realmePresets)
     }
 
     private static func onePlus(_ productID: String, _ name: String, adaptive: Bool) -> NoiseModel {
@@ -72,12 +93,19 @@ struct NoiseModel: Equatable {
             modes.insert(NoiseMode(id: "adaptive", title: "Adaptive", symbols: ["sparkles"],
                                    set: [0x00, 0x08], events: [[0x00, 0x08]]), at: 1)
         }
-        return NoiseModel(productID: productID, name: name, modes: modes)
+        // The Enco Air3 Pro has no preset list in BudsLink, so it gets none here.
+        let presets = adaptive ? [
+            SoundPreset(id: 0x00, title: "Original"),
+            SoundPreset(id: 0x01, title: "Serenade"),
+            SoundPreset(id: 0x02, title: "Bass"),
+        ] : []
+        return NoiseModel(productID: productID, name: name, modes: modes, presets: presets)
     }
 }
 
-/// Reads and sets the noise control mode over the earbuds' own control channel
-/// (Bluetooth classic RFCOMM). The channel is only held open while the menu is open.
+/// Reads and sets the noise control mode and the sound preset over the earbuds' own control channel
+/// (Bluetooth classic RFCOMM). The channel is only held open while the menu or
+/// the settings window is showing.
 ///
 /// A frame is: 0xAA, length (7 + payload), 0x00, 0x00, command (2 bytes, low first),
 /// sequence, payload length (2 bytes, low first), payload.
@@ -86,9 +114,12 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         static let handshake: UInt16 = 0x0100
         static let productID: UInt16 = 0x0103
         static let mode: UInt16 = 0x010C
+        static let preset: UInt16 = 0x010F
         static let event: UInt16 = 0x0204
         static let subscribe: UInt16 = 0x0205
         static let setMode: UInt16 = 0x0404
+        static let setPreset: UInt16 = 0x0406
+        static let presetEvent: UInt16 = 0x0504
         static let reply: UInt16 = 0x8000
     }
     private static let modeEvent: UInt8 = 0x03
@@ -102,8 +133,17 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
     @Published private(set) var model: NoiseModel?
     /// The id of the mode the earbuds are in, when known.
     @Published private(set) var current: String?
+    /// The sound preset the earbuds are using, when known.
+    @Published private(set) var preset: UInt8?
+    /// A preset the earbuds reported that isn't in the model's list, such as one
+    /// made in the phone app. It is kept so the user can go back to it.
+    @Published private(set) var otherPreset: UInt8?
     /// True once the earbuds have answered and a change can be sent.
     @Published private(set) var ready = false
+    /// The product id the earbuds reported, also for a model this app doesn't know.
+    @Published private(set) var productID: String?
+    /// Called after `cycle` with the mode it switched to, or nil when it couldn't switch.
+    var onCycle: ((NoiseMode?) -> Void)?
 
     private var device: IOBluetoothDevice?
     private var channel: IOBluetoothRFCOMMChannel?
@@ -115,6 +155,8 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
     private var replyTimeout: Timer?
     private var closeTimer: Timer?
     private var triedQuery = false
+    private var cycleWhenReady = false
+    private var cycleTimeout: Timer?
     private let log = Logger(subsystem: "com.shaheemmpm.OpenEarbuds", category: "noise")
 
     // MARK: Device
@@ -128,8 +170,11 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         // Show the switch at once for earbuds that answered before.
         let defaults = UserDefaults.standard
         if let address = next.addressString, let saved = defaults.string(forKey: "noise.\(address).model") {
+            productID = saved
             model = NoiseModel.known.first { $0.productID == saved }
             current = defaults.string(forKey: "noise.\(address).mode")
+            preset = (defaults.object(forKey: "noise.\(address).preset") as? Int).map { UInt8(clamping: $0) }
+            otherPreset = (defaults.object(forKey: "noise.\(address).otherPreset") as? Int).map { UInt8(clamping: $0) }
         }
         if wanted { open() }
     }
@@ -139,6 +184,9 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         device = nil
         model = nil
         current = nil
+        preset = nil
+        otherPreset = nil
+        productID = nil
     }
 
     // MARK: Channel
@@ -146,6 +194,10 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
     /// Opens the channel, when the earbuds have one. Called when the menu opens.
     func open() {
         wanted = true
+        connectChannel()
+    }
+
+    private func connectChannel() {
         closeTimer?.invalidate()
         closeTimer = nil
         guard channel == nil, let device else { return }
@@ -206,7 +258,7 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
             (Command.productID, []),
             (Command.mode, [0x01, 0x01]),
         ] + pending + [
-            // Asks for mode changes made on the earbuds. It gets no reply, so it goes last.
+            // Asks for mode changes made on the earbuds.
             (Command.subscribe, [0x01, Self.modeEvent]),
         ]
         sendNext()
@@ -226,7 +278,48 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         current = mode.id
         queue.removeAll { $0.command == Command.setMode }
         queue.append((Command.setMode, [0x01, 0x01] + mode.set))
-        if channel == nil { open() } else { sendNext() }
+        if channel == nil { connectChannel() } else { sendNext() }
+    }
+
+    /// Switches the earbuds to one of their sound presets, by its byte.
+    func select(preset next: UInt8) {
+        preset = next
+        queue.removeAll { $0.command == Command.setPreset }
+        queue.append((Command.setPreset, [next]))
+        if channel == nil { connectChannel() } else { sendNext() }
+    }
+
+    /// Moves to the next mode, for the keyboard shortcut. With the menu closed
+    /// the channel is opened for a moment and closed again.
+    func cycle() {
+        guard device != nil else {
+            onCycle?(nil)
+            return
+        }
+        guard ready else {
+            // The mode has to be read first: it may have been changed on the earbuds.
+            cycleWhenReady = true
+            connectChannel()
+            cycleTimeout?.invalidate()
+            let timer = Timer(timeInterval: 5, repeats: false) { [weak self] _ in
+                guard let self, self.cycleWhenReady else { return }
+                self.cycleWhenReady = false
+                self.onCycle?(nil)
+                if !self.wanted { self.closeChannel() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            cycleTimeout = timer
+            return
+        }
+        defer { if !wanted { closeSoon() } }
+        guard let model, !model.modes.isEmpty else {
+            onCycle?(nil)
+            return
+        }
+        let index = model.modes.firstIndex { $0.id == current } ?? -1
+        let next = model.modes[(index + 1) % model.modes.count]
+        select(next)
+        onCycle?(next)
     }
 
     private func sendNext() {
@@ -240,6 +333,11 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         ] + payload
         let result = channel.writeSync(&frame, length: UInt16(frame.count))
         log.notice("sent \(String(format: "%04x", command), privacy: .public) result \(result)")
+        // The subscribe request is never answered, so nothing waits on it.
+        guard command != Command.subscribe else {
+            sendNext()
+            return
+        }
         waiting = true
         // Move on if the earbuds don't answer.
         replyTimeout?.invalidate()
@@ -292,15 +390,31 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         case Command.productID | Command.reply:
             // Status byte, then the id as three bytes, low first.
             guard payload.count >= 4, payload[0] == 0 else { break }
-            let productID = String(format: "%02X%02X%02X", payload[3], payload[2], payload[1])
-            model = NoiseModel.known.first { $0.productID == productID }
-            log.notice("product \(productID, privacy: .public) known \(self.model != nil)")
+            let reported = String(format: "%02X%02X%02X", payload[3], payload[2], payload[1])
+            productID = reported
+            model = NoiseModel.known.first { $0.productID == reported }
+            log.notice("product \(reported, privacy: .public) known \(self.model != nil)")
+            // The preset is only asked for on models that have a list of them.
+            if model?.presets.isEmpty == false { queue.insert((Command.preset, []), at: 0) }
             save()
         case Command.mode | Command.reply:
             // Status, action (1 is the mode), a count, then the mode bytes.
             guard payload.count >= 4, payload[0] == 0, payload[1] == 0x01 else { break }
             ready = true
             apply(Array(payload[3...]))
+            if cycleWhenReady {
+                cycleWhenReady = false
+                cycleTimeout?.invalidate()
+                cycle()
+            }
+        case Command.preset | Command.reply:
+            // Status, then the preset.
+            guard payload.count >= 2, payload[0] == 0 else { break }
+            applyPreset(payload[1])
+        case Command.presetEvent:
+            // Sent when the preset is changed from a phone. Some models put a zero first.
+            guard let first = payload.first else { break }
+            applyPreset(payload.count >= 2 && first == 0 ? payload[1] : first)
         case Command.event:
             // Event code, action (1 is the mode), a count, then the mode bytes.
             guard payload.count >= 4, payload[0] == Self.modeEvent, payload[1] == 0x01 else { break }
@@ -321,17 +435,30 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         save()
     }
 
+    private func applyPreset(_ value: UInt8) {
+        log.notice("preset \(value)")
+        if queue.contains(where: { $0.command == Command.setPreset }) { return }
+        if preset != value { preset = value }
+        if let model, !model.presets.contains(where: { $0.id == value }), otherPreset != value {
+            otherPreset = value
+        }
+        save()
+    }
+
     private func save() {
         guard let address = device?.addressString else { return }
         let defaults = UserDefaults.standard
         defaults.set(model?.productID, forKey: "noise.\(address).model")
         defaults.set(current, forKey: "noise.\(address).mode")
+        defaults.set(preset.map { Int($0) }, forKey: "noise.\(address).preset")
+        defaults.set(otherPreset.map { Int($0) }, forKey: "noise.\(address).otherPreset")
     }
 
     /// Fills in fixed values, for rendering a preview of the menu.
     func loadSample(mode: String?) {
         model = mode == nil ? nil : NoiseModel.known.first { $0.productID == "066812" }
         current = mode
+        preset = mode == nil ? nil : 0
         ready = true
     }
 }

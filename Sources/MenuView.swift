@@ -13,9 +13,11 @@ struct CaseShape: Shape {
 struct MenuView: View {
     @ObservedObject var monitor: BudsMonitor
     @ObservedObject var noise: NoiseController
+    let width: CGFloat
 
-    init(monitor: BudsMonitor) {
+    init(monitor: BudsMonitor, width: CGFloat = 300) {
         self.monitor = monitor
+        self.width = width
         noise = monitor.noise
     }
 
@@ -47,19 +49,27 @@ struct MenuView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(width: 300)
+        .frame(width: width)
     }
 
     private var header: some View {
         HStack(spacing: 6) {
-            Text(monitor.deviceName).font(.system(size: 13, weight: .semibold))
+            Text(monitor.deviceName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Spacer()
-            Circle()
-                .fill(monitor.connected ? Color.green : Color.secondary.opacity(0.5))
-                .frame(width: 7, height: 7)
-            Text(monitor.connected ? "Connected" : "Not connected")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if monitor.connecting {
+                ProgressView().controlSize(.mini)
+                Text("Connecting").font(.caption).foregroundStyle(.secondary)
+            } else if monitor.canConnect {
+                Button("Connect") { monitor.connect() }
+                    .controlSize(.small)
+            } else {
+                Circle()
+                    .fill(monitor.connected ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 7, height: 7)
+                Text(monitor.connected ? "Connected" : "Not connected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -179,7 +189,7 @@ private struct NoiseSwitch: View {
                     select(mode)
                 } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: Self.symbol(for: mode)).font(.system(size: 14))
+                        Image(systemName: mode.symbol).font(.system(size: 14))
                         Text(mode.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -199,9 +209,5 @@ private struct NoiseSwitch: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
-    }
-
-    private static func symbol(for mode: NoiseMode) -> String {
-        mode.symbols.first { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil } ?? "circle"
     }
 }
