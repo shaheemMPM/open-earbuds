@@ -29,7 +29,8 @@ codesign --force --sign - "$APP"
 echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
-	pkill -x OpenEarbuds 2>/dev/null || true
+	# Give the old copy a moment to exit, or the launch below can fail.
+	pkill -x OpenEarbuds 2>/dev/null && sleep 1 || true
 	rm -rf "/Applications/Open Earbuds.app"
 	cp -R "$APP" /Applications/
 	open "/Applications/Open Earbuds.app"
