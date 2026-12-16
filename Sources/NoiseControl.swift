@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import IOBluetooth
@@ -14,6 +15,11 @@ struct NoiseMode: Equatable, Identifiable {
     /// Byte patterns the earbuds report while in this mode. Noise cancellation
     /// lists one per strength level.
     let events: [[UInt8]]
+
+    /// The first of the symbols this macOS version has.
+    var symbol: String {
+        symbols.first { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil } ?? "circle"
+    }
 }
 
 /// An earbuds model that speaks the OPPO family control protocol.
@@ -104,6 +110,10 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
     @Published private(set) var current: String?
     /// True once the earbuds have answered and a change can be sent.
     @Published private(set) var ready = false
+    /// The product id the earbuds reported, also for a model this app doesn't know.
+    @Published private(set) var productID: String?
+    /// Called after `cycle` with the mode it switched to, or nil when it couldn't switch.
+    var onCycle: ((NoiseMode?) -> Void)?
 
     private var device: IOBluetoothDevice?
     private var channel: IOBluetoothRFCOMMChannel?
@@ -115,6 +125,8 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
     private var replyTimeout: Timer?
     private var closeTimer: Timer?
     private var triedQuery = false
+    private var cycleWhenReady = false
+    private var cycleTimeout: Timer?
     private let log = Logger(subsystem: "com.shaheemmpm.OpenEarbuds", category: "noise")
 
     // MARK: Device
@@ -128,6 +140,7 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         // Show the switch at once for earbuds that answered before.
         let defaults = UserDefaults.standard
         if let address = next.addressString, let saved = defaults.string(forKey: "noise.\(address).model") {
+            productID = saved
             model = NoiseModel.known.first { $0.productID == saved }
             current = defaults.string(forKey: "noise.\(address).mode")
         }
@@ -139,6 +152,7 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         device = nil
         model = nil
         current = nil
+        productID = nil
     }
 
     // MARK: Channel
@@ -146,6 +160,10 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
     /// Opens the channel, when the earbuds have one. Called when the menu opens.
     func open() {
         wanted = true
+        connectChannel()
+    }
+
+    private func connectChannel() {
         closeTimer?.invalidate()
         closeTimer = nil
         guard channel == nil, let device else { return }
@@ -206,7 +224,7 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
             (Command.productID, []),
             (Command.mode, [0x01, 0x01]),
         ] + pending + [
-            // Asks for mode changes made on the earbuds. It gets no reply, so it goes last.
+            // Asks for mode changes made on the earbuds.
             (Command.subscribe, [0x01, Self.modeEvent]),
         ]
         sendNext()
@@ -226,7 +244,40 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         current = mode.id
         queue.removeAll { $0.command == Command.setMode }
         queue.append((Command.setMode, [0x01, 0x01] + mode.set))
-        if channel == nil { open() } else { sendNext() }
+        if channel == nil { connectChannel() } else { sendNext() }
+    }
+
+    /// Moves to the next mode, for the keyboard shortcut. With the menu closed
+    /// the channel is opened for a moment and closed again.
+    func cycle() {
+        guard device != nil else {
+            onCycle?(nil)
+            return
+        }
+        guard ready else {
+            // The mode has to be read first: it may have been changed on the earbuds.
+            cycleWhenReady = true
+            connectChannel()
+            cycleTimeout?.invalidate()
+            let timer = Timer(timeInterval: 5, repeats: false) { [weak self] _ in
+                guard let self, self.cycleWhenReady else { return }
+                self.cycleWhenReady = false
+                self.onCycle?(nil)
+                if !self.wanted { self.closeChannel() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            cycleTimeout = timer
+            return
+        }
+        defer { if !wanted { closeSoon() } }
+        guard let model, !model.modes.isEmpty else {
+            onCycle?(nil)
+            return
+        }
+        let index = model.modes.firstIndex { $0.id == current } ?? -1
+        let next = model.modes[(index + 1) % model.modes.count]
+        select(next)
+        onCycle?(next)
     }
 
     private func sendNext() {
@@ -240,6 +291,11 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         ] + payload
         let result = channel.writeSync(&frame, length: UInt16(frame.count))
         log.notice("sent \(String(format: "%04x", command), privacy: .public) result \(result)")
+        // The subscribe request is never answered, so nothing waits on it.
+        guard command != Command.subscribe else {
+            sendNext()
+            return
+        }
         waiting = true
         // Move on if the earbuds don't answer.
         replyTimeout?.invalidate()
@@ -292,15 +348,21 @@ final class NoiseController: NSObject, ObservableObject, IOBluetoothRFCOMMChanne
         case Command.productID | Command.reply:
             // Status byte, then the id as three bytes, low first.
             guard payload.count >= 4, payload[0] == 0 else { break }
-            let productID = String(format: "%02X%02X%02X", payload[3], payload[2], payload[1])
-            model = NoiseModel.known.first { $0.productID == productID }
-            log.notice("product \(productID, privacy: .public) known \(self.model != nil)")
+            let reported = String(format: "%02X%02X%02X", payload[3], payload[2], payload[1])
+            productID = reported
+            model = NoiseModel.known.first { $0.productID == reported }
+            log.notice("product \(reported, privacy: .public) known \(self.model != nil)")
             save()
         case Command.mode | Command.reply:
             // Status, action (1 is the mode), a count, then the mode bytes.
             guard payload.count >= 4, payload[0] == 0, payload[1] == 0x01 else { break }
             ready = true
             apply(Array(payload[3...]))
+            if cycleWhenReady {
+                cycleWhenReady = false
+                cycleTimeout?.invalidate()
+                cycle()
+            }
         case Command.event:
             // Event code, action (1 is the mode), a count, then the mode bytes.
             guard payload.count >= 4, payload[0] == Self.modeEvent, payload[1] == 0x01 else { break }

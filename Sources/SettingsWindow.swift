@@ -53,9 +53,15 @@ struct SettingsView: View {
 
     @ObservedObject var monitor: BudsMonitor
     @ObservedObject var settings = AppSettings.shared
+    @ObservedObject var noise: NoiseController
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
     @State private var notificationsBlocked = false
+
+    init(monitor: BudsMonitor) {
+        self.monitor = monitor
+        noise = monitor.noise
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -65,6 +71,7 @@ struct SettingsView: View {
             Form {
                 menuBar
                 alerts
+                noiseControl
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
@@ -165,6 +172,29 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private var noiseControl: some View {
+        Section {
+            LabeledContent("Shortcut to switch mode") {
+                HotkeyRecorder(hotkey: $settings.hotkey)
+            }
+        } header: {
+            Text("Noise control")
+        } footer: {
+            Text(noiseNote).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var noiseNote: String {
+        if let model = noise.model {
+            return "Works from any app. Each press moves to the next of "
+                + model.modes.map(\.title).joined(separator: ", ") + "."
+        }
+        if monitor.connected, let productID = noise.productID {
+            return "These earbuds (product \(productID)) aren't in the list this app can control yet. CONTRIBUTING.md in the repository explains how to add a model."
+        }
+        return "Works from any app, for the realme, OPPO and OnePlus models this app can control."
     }
 
     private func setAlerts(_ on: Bool) {

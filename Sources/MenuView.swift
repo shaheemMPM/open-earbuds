@@ -181,7 +181,7 @@ private struct NoiseSwitch: View {
                     select(mode)
                 } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: Self.symbol(for: mode)).font(.system(size: 14))
+                        Image(systemName: mode.symbol).font(.system(size: 14))
                         Text(mode.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -201,9 +201,5 @@ private struct NoiseSwitch: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
-    }
-
-    private static func symbol(for mode: NoiseMode) -> String {
-        mode.symbols.first { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil } ?? "circle"
     }
 }

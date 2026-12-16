@@ -51,6 +51,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alerts = BatteryAlerts(monitor: monitor)
         status = StatusController(monitor: monitor) { [weak self] in self?.settingsWindow.show() }
 
+        Toast.shared.anchor = { [weak self] in self?.status?.itemFrame }
+        monitor.noise.onCycle = { mode in
+            if let mode {
+                Toast.shared.show(NoiseCard(symbol: mode.symbol, title: mode.title, detail: monitor.deviceName))
+            } else {
+                Toast.shared.show(NoiseCard(
+                    symbol: "exclamationmark.circle", title: "Can't switch noise control",
+                    detail: monitor.connected ? "These earbuds didn't answer" : "No earbuds connected"))
+            }
+        }
+        HotkeyCenter.shared.action = { monitor.noise.cycle() }
+        HotkeyCenter.shared.register(AppSettings.shared.hotkey)
+
         // With nothing in the menu bar the window is the only sign the app opened.
         // At login it stays out of the way.
         let hidden = !monitor.connected && !AppSettings.shared.showWhenDisconnected
