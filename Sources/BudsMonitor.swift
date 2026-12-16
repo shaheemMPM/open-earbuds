@@ -14,6 +14,13 @@ struct Slot: Equatable {
     var live = false
 }
 
+/// A connected Bluetooth audio device the levels could be shown for.
+struct Earbuds: Identifiable, Equatable {
+    /// The Bluetooth address.
+    let id: String
+    let name: String
+}
+
 /// Reads left, right and case battery from the Fast Pair advert that earbuds
 /// broadcast over Bluetooth LE. It only scans while a Bluetooth audio device is
 /// connected to this Mac, in short bursts that stop soon after the first reading.
@@ -40,6 +47,21 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     @Published private(set) var lastRead: Date?
     /// Bumped when the menu opens so relative times redraw.
     @Published var now = Date()
+
+    /// The connected audio devices, for choosing between them when there are several.
+    @Published private(set) var devices: [Earbuds] = []
+    /// The address of the device being shown.
+    @Published private(set) var selectedAddress: String?
+    /// True while a connection the user asked for is being made.
+    @Published private(set) var connecting = false
+    /// A device the user picked by hand is kept until it disconnects.
+    private var pinned: String?
+    private var connectTimeout: Timer?
+
+    /// Fires once after the earbuds connect, when their first levels are in.
+    let connectedReading = PassthroughSubject<Void, Never>()
+    private var started = false
+    private var awaitingFirstReading: Date?
 
     /// Noise control for the earbuds being shown, when they support it.
     let noise = NoiseController()
@@ -76,6 +98,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         connectNote = IOBluetoothDevice.register(
             forConnectNotifications: self, selector: #selector(deviceConnected(_:device:)))
         checkConnection()
+        started = true
 
         let timer = Timer(timeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in self?.tick() }
         timer.tolerance = 30
@@ -151,11 +174,20 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         candidates = paired.filter {
             $0.isConnected() && Int($0.deviceClassMajor) == kBluetoothDeviceClassMajorAudio
         }
+        let found = candidates.compactMap { candidate in
+            candidate.addressString.map { Earbuds(id: $0, name: candidate.name ?? "Earbuds") }
+        }
+        if found != devices { devices = found }
+        if connected, connecting { finishConnecting() }
         if let device, candidates.contains(where: { $0.addressString == device.addressString }) { return }
+        pinned = nil
         // Prefer the device that gave a reading last time.
         let saved = UserDefaults.standard.string(forKey: "deviceAddress")
         if let next = candidates.first(where: { $0.addressString == saved }) ?? candidates.first {
+            let wasConnected = connected
             track(next)
+            // Earbuds that were already connected when the app started are not news.
+            if started, !wasConnected { awaitingFirstReading = Date() }
         } else if connected {
             setDisconnected()
         }
@@ -173,6 +205,7 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
             lastRead = nil
         }
         device = next
+        selectedAddress = address
         noise.attach(next)
         connected = true
         deviceName = next.name ?? "Earbuds"
@@ -188,6 +221,8 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     private func setDisconnected() {
         connected = false
         device = nil
+        pinned = nil
+        selectedAddress = nil
         noise.detach()
         disconnectNote?.unregister()
         disconnectNote = nil
@@ -208,6 +243,55 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     @objc private func deviceDisconnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
         setDisconnected()
         checkConnection()
+    }
+
+    // MARK: Choosing and connecting
+
+    /// Shows the levels of another connected device, when several are connected.
+    func select(_ address: String) {
+        guard address != device?.addressString,
+              let next = candidates.first(where: { $0.addressString == address }) else { return }
+        pinned = address
+        track(next)
+        save()
+        refresh()
+    }
+
+    /// True when there are earbuds this Mac has seen that could be connected.
+    var canConnect: Bool {
+        !connected && UserDefaults.standard.string(forKey: "deviceAddress") != nil
+    }
+
+    /// Asks macOS to connect the earbuds that were shown last.
+    func connect() {
+        guard !connected, !connecting,
+              let address = UserDefaults.standard.string(forKey: "deviceAddress"),
+              let target = IOBluetoothDevice(addressString: address) else { return }
+        connecting = true
+        log.notice("connect asked")
+        if target.openConnection(self) != kIOReturnSuccess { finishConnecting() }
+        let timer = Timer(timeInterval: 15, repeats: false) { [weak self] _ in self?.finishConnecting() }
+        RunLoop.main.add(timer, forMode: .common)
+        connectTimeout = timer
+    }
+
+    @objc func connectionComplete(_ device: IOBluetoothDevice, status: IOReturn) {
+        log.notice("connect result \(status)")
+        finishConnecting()
+        // The audio profiles take a moment after the link is up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.checkConnection() }
+    }
+
+    private func finishConnecting() {
+        connectTimeout?.invalidate()
+        connectTimeout = nil
+        if connecting { connecting = false }
+    }
+
+    /// Drops the Bluetooth connection to the earbuds being shown.
+    func disconnect() {
+        log.notice("disconnect asked")
+        device?.closeConnection()
     }
 
     /// An advert usually carries a short form of the device name, such as the brand alone.
@@ -255,7 +339,11 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
             guard let match = candidates.first(where: { Self.nameMatches(advert: name, device: $0.name ?? "") })
             else { return }
             lastNamedMatch = time
-            if match.addressString != device?.addressString { track(match) }
+            if match.addressString != device?.addressString {
+                // An advert from other earbuds doesn't override the user's pick.
+                if pinned != nil { return }
+                track(match)
+            }
         } else {
             // Nameless adverts can't be tied to a device, so trust the strongest one nearby.
             if let lastNamedMatch, time.timeIntervalSince(lastNamedMatch) < Self.namedMatchHold { return }
@@ -306,6 +394,10 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         lastRead = time
         now = time
         save()
+        if let awaiting = awaitingFirstReading, left.live || right.live {
+            awaitingFirstReading = nil
+            if time.timeIntervalSince(awaiting) < 30 { connectedReading.send() }
+        }
         if changed {
             log.notice("reading \(bytes.map { String(format: "%02x", $0) }.joined(separator: " "), privacy: .public)")
         }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 let monitor = BudsMonitor()
@@ -43,6 +44,7 @@ if let flag = arguments.firstIndex(of: "--snapshot"), arguments.count > flag + 1
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: StatusController?
     private var alerts: BatteryAlerts?
+    private var connectSubscription: AnyCancellable?
     private lazy var settingsWindow = SettingsWindowController(monitor: monitor)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -61,6 +63,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     detail: monitor.connected ? "These earbuds didn't answer" : "No earbuds connected"))
             }
         }
+        connectSubscription = monitor.connectedReading.sink { [weak self] in
+            // The menubar item has to be back on screen for the card to drop from it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.showConnectCard() }
+        }
         HotkeyCenter.shared.action = { monitor.noise.cycle() }
         HotkeyCenter.shared.register(AppSettings.shared.hotkey)
 
@@ -70,6 +76,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppSettings.shared.firstRun || (hidden && !Self.launchedAtLogin) {
             settingsWindow.show()
         }
+    }
+
+    private func showConnectCard() {
+        guard AppSettings.shared.connectCard, monitor.connected else { return }
+        Toast.shared.show(ConnectCard(
+            name: monitor.deviceName, left: monitor.left, right: monitor.right, charger: monitor.charger), for: 3.5)
     }
 
     /// Opening the app while it is running brings up the window.

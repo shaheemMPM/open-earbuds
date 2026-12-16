@@ -7,6 +7,8 @@ final class StatusController: NSObject, NSMenuDelegate {
     private let monitor: BudsMonitor
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let hosting: NSHostingView<MenuView>
+    private let devicesItem = NSMenuItem(title: "Show Levels For", action: nil, keyEquivalent: "")
+    private let disconnectItem = NSMenuItem(title: "Disconnect", action: #selector(disconnect), keyEquivalent: "")
     private let openSettings: () -> Void
     private var subscriptions: Set<AnyCancellable> = []
     private var hideTimer: Timer?
@@ -34,6 +36,11 @@ final class StatusController: NSObject, NSMenuDelegate {
         let refresh = NSMenuItem(title: "Refresh Now", action: #selector(refreshNow), keyEquivalent: "r")
         refresh.target = self
         menu.addItem(refresh)
+        devicesItem.submenu = NSMenu()
+        menu.addItem(devicesItem)
+        disconnectItem.target = self
+        menu.addItem(disconnectItem)
+        menu.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -100,6 +107,7 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         monitor.beginLive()
+        rebuildDevices()
         hosting.frame.size = hosting.fittingSize
     }
 
@@ -109,6 +117,30 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     @objc private func refreshNow() {
         monitor.refresh()
+    }
+
+    /// The picker only appears when more than one audio device is connected.
+    private func rebuildDevices() {
+        disconnectItem.isHidden = !monitor.connected
+        disconnectItem.title = "Disconnect \(monitor.deviceName)"
+        devicesItem.isHidden = monitor.devices.count < 2
+        guard let submenu = devicesItem.submenu else { return }
+        submenu.removeAllItems()
+        for device in monitor.devices {
+            let item = NSMenuItem(title: device.name, action: #selector(pickDevice(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = device.id
+            item.state = device.id == monitor.selectedAddress ? .on : .off
+            submenu.addItem(item)
+        }
+    }
+
+    @objc private func pickDevice(_ sender: NSMenuItem) {
+        if let address = sender.representedObject as? String { monitor.select(address) }
+    }
+
+    @objc private func disconnect() {
+        monitor.disconnect()
     }
 
     @objc private func showSettings() {

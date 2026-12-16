@@ -54,14 +54,22 @@ struct MenuView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Text(monitor.deviceName).font(.system(size: 13, weight: .semibold))
+            Text(monitor.deviceName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Spacer()
-            Circle()
-                .fill(monitor.connected ? Color.green : Color.secondary.opacity(0.5))
-                .frame(width: 7, height: 7)
-            Text(monitor.connected ? "Connected" : "Not connected")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if monitor.connecting {
+                ProgressView().controlSize(.mini)
+                Text("Connecting").font(.caption).foregroundStyle(.secondary)
+            } else if monitor.canConnect {
+                Button("Connect") { monitor.connect() }
+                    .controlSize(.small)
+            } else {
+                Circle()
+                    .fill(monitor.connected ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 7, height: 7)
+                Text(monitor.connected ? "Connected" : "Not connected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

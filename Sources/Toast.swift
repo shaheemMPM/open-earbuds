@@ -101,3 +101,35 @@ struct NoiseCard: View {
         .fixedSize()
     }
 }
+
+/// The card shown when the earbuds connect: the name and the levels just read.
+struct ConnectCard: View {
+    let name: String
+    let left: Slot
+    let right: Slot
+    let charger: Slot
+
+    var body: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 4) {
+                BudShape().aspectRatio(Glyph.budAspect, contentMode: .fit)
+                    .opacity(left.live ? 1 : 0.35)
+                BudShape(mirrored: true).aspectRatio(Glyph.budAspect, contentMode: .fit)
+                    .opacity(right.live ? 1 : 0.35)
+            }
+            .frame(height: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.system(size: 13, weight: .semibold))
+                Text(levels).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .fixedSize()
+    }
+
+    private var levels: String {
+        let parts = [("Left", left), ("Right", right), ("Case", charger)].compactMap { name, slot in
+            slot.live ? slot.level.map { "\(name) \($0)%" } : nil
+        }
+        return parts.isEmpty ? "Connected" : parts.joined(separator: " · ")
+    }
+}

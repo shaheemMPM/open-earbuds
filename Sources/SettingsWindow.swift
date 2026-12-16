@@ -153,6 +153,7 @@ struct SettingsView: View {
                 ForEach(AppSettings.thresholds, id: \.self) { Text("\($0)%").tag($0) }
             }
             .disabled(!settings.lowBatteryAlerts)
+            Toggle("Show a card when earbuds connect", isOn: $settings.connectCard)
         } header: {
             Text("Alerts")
         } footer: {
