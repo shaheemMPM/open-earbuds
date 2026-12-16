@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import ServiceManagement
 import SwiftUI
 
 /// Owns the menubar item and its menu.
@@ -8,12 +7,21 @@ final class StatusController: NSObject, NSMenuDelegate {
     private let monitor: BudsMonitor
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let hosting: NSHostingView<MenuView>
-    private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
-    private var subscription: AnyCancellable?
-    private var noiseSubscription: AnyCancellable?
+    private let openSettings: () -> Void
+    private var subscriptions: Set<AnyCancellable> = []
+    private var hideTimer: Timer?
+    /// How long the item stays after the earbuds disconnect, so a short drop doesn't make it jump.
+    private static let hideDelay: TimeInterval = 5
 
-    init(monitor: BudsMonitor) {
+    /// Where the item is on screen, when it is showing.
+    var itemFrame: NSRect? {
+        guard statusItem.isVisible, let window = statusItem.button?.window else { return nil }
+        return window.frame
+    }
+
+    init(monitor: BudsMonitor, openSettings: @escaping () -> Void) {
         self.monitor = monitor
+        self.openSettings = openSettings
         hosting = NSHostingView(rootView: MenuView(monitor: monitor))
         super.init()
 
@@ -26,25 +34,47 @@ final class StatusController: NSObject, NSMenuDelegate {
         let refresh = NSMenuItem(title: "Refresh Now", action: #selector(refreshNow), keyEquivalent: "r")
         refresh.target = self
         menu.addItem(refresh)
-        loginItem.target = self
-        menu.addItem(loginItem)
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Open Earbuds", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
 
         statusItem.button?.imagePosition = .imageLeading
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        subscription = monitor.objectWillChange.sink { [weak self] in
-            DispatchQueue.main.async { self?.update() }
-        }
         // The menu grows when the noise control switch appears.
-        noiseSubscription = monitor.noise.objectWillChange.sink { [weak self] in
-            DispatchQueue.main.async { self?.update() }
-        }
+        Publishers.Merge3(
+            monitor.objectWillChange, monitor.noise.objectWillChange, AppSettings.shared.objectWillChange
+        )
+        .sink { [weak self] in DispatchQueue.main.async { self?.update() } }
+        .store(in: &subscriptions)
+        statusItem.isVisible = monitor.connected || AppSettings.shared.showWhenDisconnected
         update()
     }
 
+    /// Shows the item while earbuds are connected, or always when the user asked for that.
+    private func updateVisibility() {
+        let wanted = monitor.connected || AppSettings.shared.showWhenDisconnected
+        if wanted {
+            hideTimer?.invalidate()
+            hideTimer = nil
+            if !statusItem.isVisible { statusItem.isVisible = true }
+        } else if statusItem.isVisible, hideTimer == nil {
+            let timer = Timer(timeInterval: Self.hideDelay, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.hideTimer = nil
+                if !(self.monitor.connected || AppSettings.shared.showWhenDisconnected) {
+                    self.statusItem.isVisible = false
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            hideTimer = timer
+        }
+    }
+
     private func update() {
+        updateVisibility()
         guard let button = statusItem.button else { return }
         let anyLive = monitor.left.live || monitor.right.live
         let alpha: (Slot) -> CGFloat = { [monitor] slot in
@@ -69,31 +99,19 @@ final class StatusController: NSObject, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        monitor.menuOpened()
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        monitor.beginLive()
         hosting.frame.size = hosting.fittingSize
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        monitor.menuClosed()
+        monitor.endLive()
     }
 
     @objc private func refreshNow() {
         monitor.refresh()
     }
 
-    @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Couldn't change the login setting"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
-        }
+    @objc private func showSettings() {
+        openSettings()
     }
 }

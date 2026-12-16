@@ -20,7 +20,7 @@ struct Slot: Equatable {
 final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     static let refreshInterval: TimeInterval = 5 * 60
     static let scanWindow: TimeInterval = 8
-    /// While the menu is open the scan stays on; this is how often it is checked.
+    /// While the levels are on screen the scan stays on; this is how often it is checked.
     static let liveInterval: TimeInterval = 2
     /// How long a timed read keeps listening after the first advert, so a stale one is replaced.
     static let settleTime: TimeInterval = 1
@@ -51,8 +51,9 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
     private var liveTimer: Timer?
     private var settleTimer: Timer?
     private let log = Logger(subsystem: "com.shaheemmpm.OpenEarbuds", category: "monitor")
-    /// True while the menu is open and readings are taken every few seconds.
+    /// True while the menu or the settings window is showing and readings are taken every few seconds.
     @Published private(set) var live = false
+    private var viewers = 0
     /// Connected Bluetooth audio devices, and the one whose levels are shown.
     private var candidates: [IOBluetoothDevice] = []
     private var device: IOBluetoothDevice?
@@ -104,10 +105,13 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         scanTimeout = timeout
     }
 
-    /// Keeps reading until the menu closes, so changes show as they happen.
-    func menuOpened() {
-        log.notice("menu opened")
+    /// Keeps reading while the menu or the settings window is showing, so
+    /// changes appear as they happen. Each call is paired with `endLive`.
+    func beginLive() {
+        viewers += 1
         now = Date()
+        guard viewers == 1 else { return }
+        log.notice("live on")
         live = true
         checkConnection()
         stopScan()
@@ -124,8 +128,10 @@ final class BudsMonitor: NSObject, ObservableObject, CBCentralManagerDelegate {
         liveTimer = timer
     }
 
-    func menuClosed() {
-        log.notice("menu closed")
+    func endLive() {
+        viewers = max(0, viewers - 1)
+        guard viewers == 0, live else { return }
+        log.notice("live off")
         liveTimer?.invalidate()
         liveTimer = nil
         live = false

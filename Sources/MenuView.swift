@@ -13,9 +13,11 @@ struct CaseShape: Shape {
 struct MenuView: View {
     @ObservedObject var monitor: BudsMonitor
     @ObservedObject var noise: NoiseController
+    let width: CGFloat
 
-    init(monitor: BudsMonitor) {
+    init(monitor: BudsMonitor, width: CGFloat = 300) {
         self.monitor = monitor
+        self.width = width
         noise = monitor.noise
     }
 
@@ -47,7 +49,7 @@ struct MenuView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(width: 300)
+        .frame(width: width)
     }
 
     private var header: some View {
