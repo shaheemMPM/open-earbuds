@@ -31,12 +31,29 @@ These models are in the app but nobody has tried them:
 
 For each one: does the switch appear, does each option actually change the mode, and does the switch move when you change the mode on the earbuds themselves?
 
-If you have a realme, OPPO or OnePlus model that is not on the list, the switch will not appear, but the app still logs the product ID. Send me that and it can probably be added.
+If you have a realme, OPPO or OnePlus model that is not on the list, the switch will not appear, but the app still logs the product ID and shows it in the settings window. Send me that and it can probably be added.
+
+### Sound presets
+
+The Sound picker in the settings window has only run on the realme Buds Air8. For the other models on the list:
+
+- Does the picker appear, and does each preset change the sound?
+- Do the names match what the phone app calls them?
+- If the picker shows "Other preset", what is that preset called in the phone app? The log has its number in a `preset` line.
+
+### The shortcut and the cards
+
+- Does the noise control shortcut switch the mode on your model with the menu closed?
+- Does the card show up under the menubar item when the earbuds connect, with levels that look right?
 
 ### Other setups
 
 - Earbuds whose advert carries no name. The app then picks the strongest advert nearby, and that path has never run on real hardware.
-- Two Bluetooth audio devices connected at once.
+- Two Bluetooth audio devices connected at once. The menu should get a "Show Levels For" list, and picking from it should stick. I have never had two connected.
+- Low battery notifications. I have not had a bud run low enough since adding them.
+- Open at login. The settings window should not open by itself when the app starts at login with no earbuds connected.
+- The Connect button, on earbuds that are paired but connected to a phone at that moment.
+- The downloaded zip on an Intel Mac.
 - Intel Macs. I have only built and run it on Apple silicon.
 - Older macOS versions. The app says it supports macOS 13 and later, but it has only run on the current release.
 - Headphones or speakers that report one battery value. These are not handled yet, so the log from one would help.
@@ -69,6 +86,7 @@ A report that says "works fine" is as useful as a bug report. It lets me move th
 | `product 066812 known true` | The earbuds answered on the control channel with this product ID, and the app has a model for it |
 | `product ... known false` | The earbuds speak the protocol but the model is not in the app yet |
 | `mode 20` | The noise control mode the earbuds reported, in hex |
+| `preset 1` | The sound preset the earbuds reported |
 
 If there are no `noise` lines at all, your earbuds do not have the control channel this app knows about.
 
@@ -81,6 +99,7 @@ Models that use the realme, OPPO and OnePlus protocol live in the `known` list i
 - the product ID from the log
 - the bytes that select each mode
 - the bytes the earbuds report back for each mode
+- the sound presets it has, as a name and a number each, if you want the Sound picker for it
 
 The realme models so far all share the same values, so a new realme model is often a one-line addition. The [BudsLink](https://github.com/maniacx/BudsLink) project has values for more models and is the best place to look first.
 
@@ -94,10 +113,11 @@ Noise control for Sony, JBL, Nothing, Samsung and others needs a separate protoc
 
 - Plain Swift, no dependencies. Please keep it that way unless there is a strong reason.
 - Run `./build.sh` and make sure it builds without errors.
-- If you change the menu, render it and check both appearances:
+- If you change the menu or the settings window, render it and check both appearances:
 
   ```bash
   "build/Open Earbuds.app/Contents/MacOS/OpenEarbuds" --snapshot menu.png case-stale --dark
+  "build/Open Earbuds.app/Contents/MacOS/OpenEarbuds" --snapshot-settings settings.png all --dark
   ```
 
 - Keep the app quiet. It should not scan or hold a connection open in the background more than it does now.
