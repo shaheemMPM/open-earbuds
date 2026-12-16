@@ -1,0 +1,23 @@
+name: Release
+
+# Pushing a tag like v1.1 builds the app and attaches it to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: UNIVERSAL=1 VERSION="${GITHUB_REF_NAME#v}" ./build.sh
+      - name: Zip
+        run: ditto -c -k --keepParent "build/Open Earbuds.app" "Open-Earbuds-${GITHUB_REF_NAME#v}.zip"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "Open-Earbuds-${GITHUB_REF_NAME#v}.zip" --title "Open Earbuds ${GITHUB_REF_NAME#v}" --generate-notes
